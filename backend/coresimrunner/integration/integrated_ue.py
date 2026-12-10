@@ -7,21 +7,10 @@ providing enhanced multi-UE concurrent registration and PDU session establishmen
 """
 
 import sys
-import os
 import time
 import threading
 from typing import List, Tuple, Optional
 from loguru import logger
-
-# Add workspace libraries to Python path
-WORKSPACE_ROOT = '/root'
-PYCRATE_PATH = os.path.join(WORKSPACE_ROOT, 'pycrate')
-CRYPTOMOBILE_PATH = os.path.join(WORKSPACE_ROOT, 'CryptoMobile')
-
-if PYCRATE_PATH not in sys.path:
-    sys.path.insert(0, PYCRATE_PATH)
-if CRYPTOMOBILE_PATH not in sys.path:
-    sys.path.insert(0, CRYPTOMOBILE_PATH)
 
 try:
     from Crypto.Cipher import AES
@@ -30,7 +19,7 @@ try:
     from coresimrunner.integration.integrated_messages import ProcedureCode, MessageType
 except ImportError as e:
     print(f"Error importing required packages: {e}")
-    print("Please run: bash setup.sh")
+    print("Please run: pip3 install -r backend/requirements.txt")
     sys.exit(1)
 
 
@@ -102,8 +91,10 @@ class IntegratedUE:
             plmn_bcd_encode, msin_of, validate_imsi,
         )
         if imsi:
-            self.supi = validate_imsi(imsi, mcc + mnc)
-            self.imsi_suffix10 = msin_of(self.supi, mcc + mnc)
+            # A full 15-digit IMSI keeps its home PLMN prefix even when the
+            # serving gNB/AMF uses a different (visited) PLMN
+            self.supi = validate_imsi(imsi)
+            self.imsi_suffix10 = self.supi[-10:]
         else:
             self.imsi_suffix10 = str(imsi_suffix10).zfill(10)
             self.supi = f"{mcc}{mnc}{self.imsi_suffix10}"

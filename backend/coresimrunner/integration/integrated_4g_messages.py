@@ -12,21 +12,10 @@ All implementations are written from scratch using pycrate and CryptoMobile.
 """
 
 import sys
-import os
 import socket
 import struct
 import time
 from binascii import hexlify, unhexlify
-
-# Add pycrate and CryptoMobile to path
-WORKSPACE_ROOT = '/root'
-PYCRATE_PATH = os.path.join(WORKSPACE_ROOT, 'pycrate')
-CRYPTOMOBILE_PATH = os.path.join(WORKSPACE_ROOT, 'CryptoMobile')
-
-if PYCRATE_PATH not in sys.path:
-    sys.path.insert(0, PYCRATE_PATH)
-if CRYPTOMOBILE_PATH not in sys.path:
-    sys.path.insert(0, CRYPTOMOBILE_PATH)
 
 try:
     from pycrate_asn1dir import S1AP
@@ -37,7 +26,7 @@ try:
     from Crypto.Hash import SHA256
 except ImportError as e:
     print(f"Error importing required packages: {e}")
-    print("Please run: bash setup.sh")
+    print("Please run: pip3 install -r backend/requirements.txt")
     sys.exit(1)
 
 # Import local eNAS module for encode/decode
@@ -583,6 +572,17 @@ def nas_detach_accept():
     return nas_encode(emm_list)
 
 
+def nas_detach_request(mobile_id, switch_off=False):
+    """Create UE-originated NAS Detach Request (TS 24.301 §8.2.10)."""
+    emm_list = [
+        (7, 0),
+        (0, 'V', bytes([69])),
+        (0, 'V', bytes([0x11 if switch_off else 0x01])),
+        (0, 'LV', mobile_id),
+    ]
+    return nas_encode(emm_list)
+
+
 def nas_tracking_area_update_complete():
     """Create NAS Tracking Area Update Complete."""
     emm_list = []
@@ -638,7 +638,7 @@ def S1SetupRequest(dic):
     return ('initiatingMessage', {
         'procedureCode': 17,
         'value': ('S1SetupRequest', {'protocolIEs': IEs}),
-        'criticality': 'ignore'
+        'criticality': 'reject'
     })
 
 
@@ -754,7 +754,7 @@ def InitialContextSetupResponse(mme_ue_s1ap_id, enb_ue_s1ap_id, erab_setup_list,
     return ('successfulOutcome', {
         'procedureCode': 9,
         'value': ('InitialContextSetupResponse', {'protocolIEs': IEs}),
-        'criticality': 'ignore'
+        'criticality': 'reject'
     })
 
 
@@ -793,7 +793,7 @@ def ERABSetupResponse(mme_ue_s1ap_id, enb_ue_s1ap_id, erab_setup_list, enb_gtp_a
     return ('successfulOutcome', {
         'procedureCode': 5,
         'value': ('E-RABSetupResponse', {'protocolIEs': IEs}),
-        'criticality': 'ignore'
+        'criticality': 'reject'
     })
 
 
@@ -805,5 +805,5 @@ def UEContextReleaseComplete(mme_ue_s1ap_id, enb_ue_s1ap_id):
     return ('successfulOutcome', {
         'procedureCode': 23,
         'value': ('UEContextReleaseComplete', {'protocolIEs': IEs}),
-        'criticality': 'ignore'
+        'criticality': 'reject'
     })

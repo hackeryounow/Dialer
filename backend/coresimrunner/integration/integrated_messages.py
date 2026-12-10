@@ -6,19 +6,6 @@ This module integrates the message handling logic from 5gregpdu/message/message.
 and related modules into CoreSimRunner for multi-UE testing.
 """
 
-import sys
-import os
-
-# Add workspace libraries to Python path
-WORKSPACE_ROOT = '/root'
-PYCRATE_PATH = os.path.join(WORKSPACE_ROOT, 'pycrate')
-CRYPTOMOBILE_PATH = os.path.join(WORKSPACE_ROOT, 'CryptoMobile')
-
-if PYCRATE_PATH not in sys.path:
-    sys.path.insert(0, PYCRATE_PATH)
-if CRYPTOMOBILE_PATH not in sys.path:
-    sys.path.insert(0, CRYPTOMOBILE_PATH)
-
 import time
 import struct
 import ipaddress
@@ -187,7 +174,7 @@ def plmn_bcd_decode(bcd_bytes):
 
 
 # ============================================================================
-# IMSI helpers (TS 23.003, aligned with /root/5gc/coresimrunner)
+# IMSI helpers (TS 23.003)
 # ============================================================================
 # An IMSI is at most 15 digits: MCC (3) + MNC (2 or 3) + MSIN (the remainder).
 # The MSIN width therefore depends on the MNC length and must never be

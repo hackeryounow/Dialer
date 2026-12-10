@@ -70,15 +70,47 @@ function loadSimForProfile(d: typeof defaults.value) {
   } catch {
     /* ignore */
   }
-  // Key is already profile-scoped; also drop entries if the profile's PLMN changed
-  if (saved && (saved.mcc !== d.mcc || saved.mnc !== d.mnc)) {
-    saved = null;
-  }
   for (const k of Object.keys(sim)) delete (sim as any)[k];
   Object.assign(sim, d, saved || {});
+  // Keep manual MCC/MNC overrides from storage; otherwise derive from IMSI
+  if (!saved?.mcc || !saved?.mnc) {
+    sim.mcc = (sim.imsi || d.imsi || '').slice(0, 3);
+    sim.mnc = (sim.imsi || d.imsi || '').slice(3, 5);
+  }
+  if (!saved?.upf_address) {
+    sim.upf_address = sim.core_address;
+  }
+  if (!saved?.realm) {
+    const im = (sim.imsi || d.imsi || '').slice(0, 5);
+    sim.realm = `ims.mnc${parseInt(im.slice(3, 5) || '0', 10).toString().padStart(3, '0')}.mcc${im.slice(0, 3)}.3gppnetwork.org`;
+  }
 }
 
 watch(defaults, (d) => loadSimForProfile(d), { immediate: true, deep: true });
+
+// Auto-extract MCC (digits 1-3) and MNC (digits 4-5) when the IMSI PLMN
+// prefix changes; manual edits in Advanced settings remain untouched.
+watch(
+  () => sim.imsi,
+  (val, oldVal) => {
+    if (!loadedForProfile) return;
+    const digits = (val || '').replace(/\D/g, '');
+    if (digits.length >= 5 && digits.slice(0, 5) !== (oldVal || '').slice(0, 5)) {
+      sim.mcc = digits.slice(0, 3);
+      sim.mnc = digits.slice(3, 5);
+      sim.realm = `ims.mnc${parseInt(digits.slice(3, 5), 10).toString().padStart(3, '0')}.mcc${digits.slice(0, 3)}.3gppnetwork.org`;
+    }
+  },
+);
+
+// UPF N3 automatically follows the Core address (still manually overridable).
+watch(
+  () => sim.core_address,
+  (val, oldVal) => {
+    if (!loadedForProfile) return;
+    if (val && val !== oldVal) sim.upf_address = val;
+  },
+);
 watch(
   sim,
   (v) => {
@@ -96,11 +128,16 @@ const ATTACH_LABELS: Record<string, string> = {
   ngap: 'NGSetup → AMF',
   enb: 'eNB setup',
   s1ap: 'S1Setup → MME',
-  nas: 'NAS Registration',
-  pdu_internet: 'PDU · internet',
-  pdu_ims: 'PDU · ims',
   sip: 'IMS REGISTER',
 };
+
+function attachLabel(step: string): string {
+  const fourG = (state.sim.rat || sim.rat) === '4g';
+  if (step === 'nas') return fourG ? 'NAS Attach' : 'NAS Registration';
+  if (step === 'pdu_internet') return fourG ? 'PDN · internet' : 'PDU · internet';
+  if (step === 'pdu_ims') return fourG ? 'PDN · ims' : 'PDU · ims';
+  return ATTACH_LABELS[step] || step;
+}
 
 function pushLog(level: LogEntry['level'], msg: string) {
   logs.value = [...logs.value.slice(-99), { time: logTime(), level, message: msg }];
@@ -109,7 +146,7 @@ function pushLog(level: LogEntry['level'], msg: string) {
 const unsubWs = subscribeWs((type, data) => {
   if (!data || data.phone_id !== usePhone().phoneId) return;
   if (type === 'phone_attach') {
-    const label = ATTACH_LABELS[data.step] || data.step;
+    const label = attachLabel(data.step);
     const detail = data.detail ? ` — ${data.detail}` : '';
     if (data.status === 'done') pushLog('success', `${label} ✓${detail}`);
     else if (data.status === 'failed') pushLog('error', `${label} failed${detail}`);
@@ -428,6 +465,13 @@ const advFields: { key: keyof PhoneSimConfig; label: string }[] = [
 
 const rtp = computed(() => state.call_rtp);
 const fmtMetric = (v: number | null | undefined) => (v === null || v === undefined ? '-' : String(v));
+const audioDevLabel = (dev?: string) => {
+  if (dev === 'pulse') return 'PulseAudio';
+  if (dev === 'alsa') return 'ALSA';
+  if (dev === 'tone') return 'Test Tone';
+  if (dev === 'null') return 'Disabled';
+  return dev || '-';
+};
 </script>
 
 <template>
@@ -446,7 +490,7 @@ const fmtMetric = (v: number | null | undefined) => (v === null || v === undefin
             <option value="4g">4G LTE (S1AP · VoLTE)</option>
           </select>
         </CfgField>
-        <CfgField :label="is4g ? 'MME / Core Addr' : 'AMF / Core Addr'">
+        <CfgField label="Core Addr">
           <input class="cfg-input" v-model="sim.core_address" spellcheck="false" placeholder="10.100.200.9" />
         </CfgField>
         <CfgField label="IMSI">
@@ -459,8 +503,8 @@ const fmtMetric = (v: number | null | undefined) => (v === null || v === undefin
           <input class="cfg-input" :value="impu === '-' ? '' : impu" readonly title="Derived from MSISDN + domain" />
         </CfgField>
         <CfgField label="Authentication">
-          <select class="cfg-input" value="5G AKA">
-            <option value="5G AKA">5G AKA</option>
+          <select class="cfg-input" :value="is4g ? 'EPS AKA' : '5G AKA'">
+            <option :value="is4g ? 'EPS AKA' : '5G AKA'">{{ is4g ? 'EPS AKA' : '5G AKA' }}</option>
           </select>
         </CfgField>
         <CfgField label="P-CSCF Address">
@@ -579,6 +623,10 @@ const fmtMetric = (v: number | null | undefined) => (v === null || v === undefin
           :incoming="incoming"
           show-mute
           :muted="isMuted"
+          :show-mic-meter="state.call_state === 'connected' && !!rtp"
+          :audio-in="rtp?.audio_in"
+          :mic-peak-db="rtp?.mic_peak_db ?? null"
+          :mic-silent="!!rtp?.mic_silent"
           @answer="answer()"
           @reject="reject()"
           @hangup="hangup()"
@@ -679,6 +727,14 @@ const fmtMetric = (v: number | null | undefined) => (v === null || v === undefin
             },
           ]"
         />
+        <div v-if="rtp && state.call_state === 'connected'" class="audio-dev-row">
+          <span><Icon name="mic" :size="12" /> Mic: <strong>{{ audioDevLabel(rtp.audio_in) }}</strong></span>
+          <span>Speaker: <strong>{{ audioDevLabel(rtp.audio_out) }}</strong></span>
+          <span class="audio-dev-codec">{{ rtp.codec }} · {{ rtp.engine }}</span>
+        </div>
+        <div v-if="rtp?.mic_silent && !isMuted && state.call_state === 'connected'" class="audio-dev-warn">
+          Microphone input is silent — check OS mic volume/mute, or pass a microphone through to this VM.
+        </div>
       </ConsoleCard>
 
       <ConsoleCard
@@ -697,6 +753,36 @@ const fmtMetric = (v: number | null | undefined) => (v === null || v === undefin
 </template>
 
 <style scoped>
+.audio-dev-row {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+.audio-dev-row span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.audio-dev-row strong {
+  color: var(--text-hi);
+  font-weight: 600;
+}
+.audio-dev-codec {
+  margin-left: auto;
+  font-family: var(--mono);
+  color: var(--text-mute);
+  font-size: 10px;
+}
+.audio-dev-warn {
+  margin-top: 8px;
+  color: #fbbf24;
+  font-size: 10.5px;
+  line-height: 1.5;
+}
 .section-title {
   color: var(--text-hi);
   font-size: 12.5px;

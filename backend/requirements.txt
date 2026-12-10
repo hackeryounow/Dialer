@@ -1,0 +1,31 @@
+# Dialer backend dependencies (Python 3.8+)
+
+# FastAPI sidecar (REST + WebSocket)
+fastapi>=0.100.0
+uvicorn[standard]>=0.23.0
+websockets>=11.0
+pydantic>=1.10.0
+PyYAML>=5.0
+
+# HTTP client for core network WebUI API and pyHSS REST API
+requests>=2.25.0
+
+# Cryptographic primitives (AES, HMAC, etc.)
+pycryptodome>=3.10.0
+
+# Logging
+loguru>=0.5.0
+
+# Progress bar for concurrent provisioning
+tqdm>=4.60.0
+
+# ASN.1 encoder/decoder for NGAP, S1AP and NAS protocol messages
+pycrate==0.7.9
+
+# SCTP socket bindings for NGAP (5G) and S1AP (4G) transport
+# Requires: sudo apt-get install libsctp-dev
+pysctp>=0.7.0
+
+# 3GPP Milenage authentication algorithms
+# NOTE: CryptoMobile is NOT on PyPI — installed from source:
+git+https://github.com/mitshell/CryptoMobile.git

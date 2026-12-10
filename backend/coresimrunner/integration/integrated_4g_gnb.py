@@ -9,7 +9,6 @@ the sender thread to transmit.
 """
 
 import sys
-import os
 import socket
 import struct
 import threading
@@ -22,22 +21,12 @@ from loguru import logger
 # S1AP requires SCTP PPID = 18 per 3GPP TS 36.412
 S1AP_PPID = 18
 
-# Add workspace libraries to Python path
-WORKSPACE_ROOT = '/root'
-PYCRATE_PATH = os.path.join(WORKSPACE_ROOT, 'pycrate')
-CRYPTOMOBILE_PATH = os.path.join(WORKSPACE_ROOT, 'CryptoMobile')
-
-if PYCRATE_PATH not in sys.path:
-    sys.path.insert(0, PYCRATE_PATH)
-if CRYPTOMOBILE_PATH not in sys.path:
-    sys.path.insert(0, CRYPTOMOBILE_PATH)
-
 try:
     from pycrate_asn1dir import S1AP
     from pycrate_asn1rt.utils import *
 except ImportError as e:
     print(f"Error importing required packages: {e}")
-    print("Please run: bash setup.sh")
+    print("Please run: pip3 install -r backend/requirements.txt")
     sys.exit(1)
 
 from coresimrunner.integration.integrated_4g_ue import Integrated4GUE
@@ -243,17 +232,23 @@ class Integrated4GGNB:
         from coresimrunner.integration.integrated_messages import (
             build_imsi, msin_of, validate_imsi,
         )
-        # Handle full 15-digit IMSI or bare MSIN (aligned with coresimrunner)
-        if self.start_imsi and len(str(self.start_imsi)) == 15:
-            first_imsi = validate_imsi(self.start_imsi, self.plmn)
-            start_msin = int(msin_of(first_imsi, self.plmn))
+        # Handle full 15-digit IMSI or bare MSIN; a full IMSI may belong to
+        # a home PLMN different from the eNB's broadcast (serving) PLMN
+        full_imsi_mode = bool(self.start_imsi and len(str(self.start_imsi)) == 15)
+        if full_imsi_mode:
+            first_imsi = validate_imsi(self.start_imsi)
+            start_msin = int(first_imsi[-10:])
+            logger.info(f"Creating {self.number_of_ues} UEs starting from IMSI {first_imsi}")
         else:
             start_msin = int(self.start_imsi or 1)
-        logger.info(f"Creating {self.number_of_ues} UEs starting from IMSI {build_imsi(self.plmn, str(start_msin))}")
+            logger.info(f"Creating {self.number_of_ues} UEs starting from IMSI {build_imsi(self.plmn, str(start_msin))}")
 
         for idx in range(self.number_of_ues):
             ueid = start_msin + idx
-            imsi = build_imsi(self.plmn, str(ueid))
+            if full_imsi_mode:
+                imsi = f"{first_imsi[:-10]}{ueid:010d}"
+            else:
+                imsi = build_imsi(self.plmn, str(ueid))
             enb_ue_s1ap_id = 1000 + idx
 
             # Generate IMEISV for this UE

@@ -22,26 +22,18 @@ All progress is broadcast via ws_hub events:
 import os
 import json
 import struct
-import sys
 import threading
 import time
 from typing import Dict, List, Optional
 
 from loguru import logger
 
-# Ensure pycrate / CryptoMobile importable for the integrated stack
-_WORKSPACE_ROOT = "/root"
-for _p in (os.path.join(_WORKSPACE_ROOT, "pycrate"),
-           os.path.join(_WORKSPACE_ROOT, "CryptoMobile")):
-    if os.path.isdir(_p) and _p not in sys.path:
-        sys.path.insert(0, _p)
-
-from api.ws import ws_hub  # noqa: E402
-from coresimrunner.config_loader import ConfigLoader  # noqa: E402
-from coresimrunner.phone_sim.gtp_tunnel import (  # noqa: E402
+from api.ws import ws_hub
+from coresimrunner.config_loader import ConfigLoader
+from coresimrunner.phone_sim.gtp_tunnel import (
     GtpTunnel, resolve_gnb_address, release_gnb_reservation,
 )
-from coresimrunner.phone_sim.sip_ue import SipPhone, build_ipv4_udp  # noqa: E402
+from coresimrunner.phone_sim.sip_ue import SipPhone, build_ipv4_udp
 
 ATTACH_TIMEOUT = 60.0       # seconds to wait for registration + PDU sessions
 DEREGISTER_TIMEOUT = 15.0
@@ -227,13 +219,29 @@ class PhoneSessionManager:
         if sim:
             for k in ("imsi", "ki", "opc", "msisdn", "mcc", "mnc",
                       "core_address", "pcscf_address", "upf_address",
-                      "gnb_address", "sip_password", "rat"):
+                      "gnb_address", "sip_password", "rat", "realm"):
                 v = sim.get(k)
                 if v not in (None, ""):
                     d[k] = str(v).strip()
             if sim.get("auto_answer") is not None:
                 d["auto_answer"] = bool(sim["auto_answer"])
-        d["realm"] = f"ims.mnc{int(d['mnc']):03d}.mcc{d['mcc']}.3gppnetwork.org"
+        # MCC / MNC default to the IMSI prefix unless explicitly overridden
+        imsi = d.get("imsi", "")
+        if len(imsi) >= 5 and imsi[:5].isdigit():
+            if not (sim and sim.get("mcc")):
+                d["mcc"] = imsi[:3]
+            if not (sim and sim.get("mnc")):
+                d["mnc"] = imsi[3:5]
+        # UPF N3 defaults to the Core address unless explicitly overridden
+        if not (sim and sim.get("upf_address")):
+            d["upf_address"] = d["core_address"]
+        # Home IMS realm always follows the IMSI PLMN (TS 23.003), even when
+        # radio MCC/MNC is manually overridden to match the RAN/MME served PLMN
+        if not (sim and sim.get("realm")):
+            if len(imsi) >= 5 and imsi[:5].isdigit():
+                d["realm"] = f"ims.mnc{int(imsi[3:5]):03d}.mcc{imsi[:3]}.3gppnetwork.org"
+            else:
+                d["realm"] = f"ims.mnc{int(d['mnc']):03d}.mcc{d['mcc']}.3gppnetwork.org"
         return d
 
     # ────────────────────────── attach flow ──────────────────────────
@@ -413,6 +421,9 @@ class PhoneSessionManager:
             self._step("s1ap", "running", f"S1 Setup -> MME {sim['core_address']}:36412")
             mcc = sim["mcc"]
             mnc = sim["mnc"]
+            # S1AP TAC is 16-bit (4 hex digits); a 5G profile may carry 6.
+            tac = self._cfg.get("TAC", "0001")[-4:]
+            nci = self._cfg.get_int("GNB_NR_CELL_ID", 1)
 
             self._gnb = Integrated4GGNB(
                 mcc=mcc,
@@ -422,8 +433,8 @@ class PhoneSessionManager:
                 mme_ip=sim["core_address"],
                 mme_port=36412,
                 enb_id=self._cfg.get_int("GNB_ID", 513) + self.slot,
-                enb_cell_id=self._cfg.get_int("GNB_NR_CELL_ID", 1),
-                tac=self._cfg.get("TAC", "0001"),
+                enb_cell_id=nci,
+                tac=tac,
                 plmn=f"{mcc}{mnc}",
                 ki=sim["ki"],
                 opc=sim["opc"],
@@ -524,8 +535,8 @@ class PhoneSessionManager:
                     password=sim.get("sip_password", "") or "",
                     auto_answer=bool(sim.get("auto_answer", False)),
                     rat="4g",
-                    tac=self._cfg.get("TAC", "0001"),
-                    nci=self._cfg.get_int("GNB_NR_CELL_ID", 1),
+                    tac=tac,
+                    nci=nci,
                 )
                 self._sip.register()
             logger.info("[phone] 4G attach complete (ims={} sip={})", ims_ok,
@@ -629,18 +640,23 @@ class PhoneSessionManager:
         except Exception:
             pass
 
-        # NAS deregistration (5G only — the 4G UE has no UE-originated
-        # detach; closing the eNB SCTP association releases the context)
+        # NAS deregistration (5G Deregistration Request / 4G Detach Request)
         if self._gnb and self._ue and self._ue.registered and \
-                hasattr(self._ue, "send_deregistration_request"):
+                (hasattr(self._ue, "send_deregistration_request")
+                 or hasattr(self._ue, "send_detach_request")):
             try:
-                msg = self._ue.send_deregistration_request()
+                if hasattr(self._ue, "send_deregistration_request"):
+                    msg = self._ue.send_deregistration_request()
+                    timeout = DEREGISTER_TIMEOUT
+                else:
+                    msg = self._ue.send_detach_request()
+                    timeout = 3.0
                 self._gnb.message_queue.put(msg)
                 start = time.time()
-                while time.time() - start < DEREGISTER_TIMEOUT:
+                while time.time() - start < timeout:
                     if not self._ue.registered:
                         break
-                    time.sleep(0.3)
+                    time.sleep(0.2)
             except Exception as e:
                 logger.warning(f"[phone] deregistration error: {e}")
 

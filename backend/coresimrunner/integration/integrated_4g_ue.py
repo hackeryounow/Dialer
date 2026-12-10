@@ -8,24 +8,12 @@ response messages to be queued by the eNB's sender thread.
 """
 
 import sys
-import os
 import socket
 import struct
 import time
 from binascii import hexlify, unhexlify
 from typing import List, Tuple, Optional
 from loguru import logger
-
-
-# Add workspace libraries to Python path
-WORKSPACE_ROOT = '/root'
-PYCRATE_PATH = os.path.join(WORKSPACE_ROOT, 'pycrate')
-CRYPTOMOBILE_PATH = os.path.join(WORKSPACE_ROOT, 'CryptoMobile')
-
-if PYCRATE_PATH not in sys.path:
-    sys.path.insert(0, PYCRATE_PATH)
-if CRYPTOMOBILE_PATH not in sys.path:
-    sys.path.insert(0, CRYPTOMOBILE_PATH)
 
 try:
     from pycrate_asn1dir import S1AP
@@ -36,7 +24,7 @@ try:
     from Crypto.Hash import SHA256
 except ImportError as e:
     print(f"Error importing required packages: {e}")
-    print("Please run: bash setup.sh")
+    print("Please run: pip3 install -r backend/requirements.txt")
     sys.exit(1)
 
 from coresimrunner.integration.integrated_4g_messages import (
@@ -50,7 +38,7 @@ from coresimrunner.integration.integrated_4g_messages import (
     nas_activate_dedicated_eps_bearer_context_accept,
     nas_deactivate_eps_bearer_context_accept,
     nas_esm_information_response, nas_pdn_connectivity_request,
-    nas_pco, nas_detach_accept, nas_tracking_area_update_complete,
+    nas_pco, nas_detach_accept, nas_detach_request, nas_tracking_area_update_complete,
     nas_guti_reallocation_complete,
     InitialUEMessage, UplinkNASTransport,
     InitialContextSetupResponse, ERABSetupResponse, UEContextReleaseComplete,
@@ -131,10 +119,12 @@ class Integrated4GUE:
         self.opc = unhexlify(opc)
         if op:
             self._calc_opc_from_k_op()
-        # Accept a full 15-digit IMSI or a bare MSIN (aligned with coresimrunner)
+        # Accept a full 15-digit IMSI or a bare MSIN. A full IMSI keeps its
+        # own home PLMN prefix even when the serving RAN broadcasts another
+        # PLMN (visited/roaming PLMN); KASME still uses the serving PLMN.
         if imsi_suffix10 and len(str(imsi_suffix10)) == 15:
-            self.supi = validate_imsi(imsi_suffix10, mcc + mnc)
-            self.imsi_suffix10 = self.supi[len(mcc + mnc):]
+            self.supi = validate_imsi(imsi_suffix10)
+            self.imsi_suffix10 = self.supi[-10:]
         else:
             self.imsi_suffix10 = str(imsi_suffix10 or "1").zfill(10)
             self.supi = build_imsi(mcc + mnc, self.imsi_suffix10)
@@ -157,6 +147,8 @@ class Integrated4GUE:
         self.attach_reject_cause = None
         self.pdn_rejected = False
         self.pdn_reject_cause = None
+        self.detach_accepted = False
+        self._pending_apn: Optional[str] = None
 
         # NAS security
         self.enc_alg = 0
@@ -625,6 +617,9 @@ class Integrated4GUE:
         elif message_type == 69:  # Detach Request
             return [self._process_uplink_nas(nas_detach_accept())]
         elif message_type == 70:  # Detach Accept
+            self.registered = False
+            self.detach_accepted = True
+            logger.info(f"4G UE {self.supi} Detach Accept received")
             return []
         elif message_type == 97:  # EMM Information
             return []
@@ -861,17 +856,12 @@ class Integrated4GUE:
 
         self.pdn_connected = True
         self.ue_state |= 0x8
+        if self._pending_apn:
+            self.apn = self._pending_apn
+            self._pending_apn = None
         logger.info(f"4G UE {self.supi} Activate Default Bearer (bearer={eps_bearer_id}, "
-                     f"IPv4={self.pdn_address_ipv4})")
-        # Print detailed bearer information
-        print(f"  [4G UE {self.supi}] Default Bearer activated")
-        print(f"    Bearer ID:   {eps_bearer_id}")
-        print(f"    IPv4:        {self.pdn_address_ipv4 or 'N/A'}")
-        if self.eps_bearer_apn:
-            print(f"    APN:         {self.eps_bearer_apn[-1]}")
-        for i, (teid, addr) in enumerate(zip(self.sgw_teid, self.sgw_gtp_address)):
-            print(f"    SGW-TEID:    {_format_teid(teid)} (E-RAB {i})")
-            print(f"    SGW-Addr:    {_format_sgw_addr(addr)} (E-RAB {i})")
+                    f"APN={self.apn}, IPv4={self.pdn_address_ipv4}, "
+                    f"SGW-TEIDs={[_format_teid(t) for t in self.sgw_teid]})")
 
         accept = nas_activate_default_eps_bearer_context_accept(eps_bearer_id, None)
         protected = self._process_uplink_nas(accept)
@@ -920,8 +910,8 @@ class Integrated4GUE:
             elif item[0] == 'procedure transaction identity':
                 pti = item[1]
 
-        apn_encoded = encode_apn(self.apn)
-        logger.debug(f"4G UE {self.supi} ESM Information Request")
+        apn_encoded = encode_apn(self._pending_apn or self.apn)
+        logger.debug(f"4G UE {self.supi} ESM Information Request (apn={self._pending_apn or self.apn})")
         response = nas_esm_information_response(eps_bearer_id, pti, apn_encoded, None)
         protected = self._process_uplink_nas(response)
         return [protected]
@@ -952,6 +942,9 @@ class Integrated4GUE:
             self.eps_bearer_identity.append(eps_bearer_id)
             self.eps_bearer_type.append(0)  # default bearer
             self.eps_bearer_state.append(1)  # active
+        if self._pending_apn:
+            self.apn = self._pending_apn
+            self._pending_apn = None
         self.pdn_connected = True
         return []
 
@@ -1013,6 +1006,7 @@ class Integrated4GUE:
     def send_pdn_connectivity_request(self, apn=None, pti=1):
         """Generate a PDN Connectivity Request wrapped in UplinkNASTransport."""
         target_apn = apn or self.apn
+        self._pending_apn = target_apn
         apn_encoded = encode_apn(target_apn)
         pco = nas_pco(self.pdp_type, self.pcscf_restoration)
 
@@ -1037,6 +1031,21 @@ class Integrated4GUE:
             'ENB-CELLID': self.enb_cellid,
         })
         return pdu_value
+
+    def send_detach_request(self):
+        """Generate a UE-originated Detach Request wrapped in UplinkNASTransport."""
+        nas_msg = nas_detach_request(self.encoded_imsi)
+        protected_nas = self._process_uplink_nas(nas_msg) if (self.ue_state & 0x2) else nas_msg
+        return UplinkNASTransport({
+            'MME-UE-S1AP-ID': self.mme_ue_s1ap_id,
+            'ENB-UE-S1AP-ID': self.enb_ue_s1ap_id,
+            'NAS': protected_nas,
+            'SESSION-TYPE': self.session_type,
+            'ENB-PLMN': self.enb_plmn,
+            'ENB-TAC': self.enb_tac,
+            'ENB-TAC-NBIOT': self.enb_tac_nbiot,
+            'ENB-CELLID': self.enb_cellid,
+        })
 
     def get_session_info(self):
         """Return session information for established bearers."""

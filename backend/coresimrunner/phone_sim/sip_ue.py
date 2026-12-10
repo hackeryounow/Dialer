@@ -23,24 +23,21 @@ available.
 """
 
 import base64
+import glob
 import hashlib
 import hmac
 import os
+import pwd
 import re
 import struct
-import sys
 import threading
 import time
 from typing import Callable, Dict, List, Optional, Tuple
 
 from loguru import logger
 
-# Milenage from CryptoMobile (same dependency as integrated_ue.py)
-_CRYPTOMOBILE_PATH = "/root/CryptoMobile"
-if os.path.isdir(_CRYPTOMOBILE_PATH) and _CRYPTOMOBILE_PATH not in sys.path:
-    sys.path.insert(0, _CRYPTOMOBILE_PATH)
-from CryptoMobile.Milenage import Milenage  # noqa: E402
-from Crypto.Cipher import AES  # noqa: E402
+from CryptoMobile.Milenage import Milenage
+from Crypto.Cipher import AES
 
 SQN_WINDOW = 2 ** 28  # accept network SQN ahead of ours within this window
 SQN_RESYNC_DELTA = 1
@@ -391,8 +388,9 @@ class VoNrMedia:
                  pt: int = 104, clock_rate: int = 16000):
         import gi
         gi.require_version("Gst", "1.0")
-        from gi.repository import Gst
+        from gi.repository import Gst, GLib
         self.Gst = Gst
+        self.GLib = GLib
         Gst.init(None)
 
         self.tunnel = tunnel
@@ -428,10 +426,21 @@ class VoNrMedia:
         self.started_at = time.time()
         self.audio_in = "none"
         self.audio_out = "none"
+        self.mic_peak_db: Optional[float] = None
+        self.mic_rms_db: Optional[float] = None
+        self.mic_silent = False
+        self._silent_since: Optional[float] = None
+        self._silent_warned = False
         self.muted = False
         self._running = True
         self._lock = threading.Lock()
         self._ssrc = int.from_bytes(os.urandom(4), "big")
+
+        # Dispatch GStreamer bus signals (message::element / message::error)
+        self._glib_loop = GLib.MainLoop()
+        self._glib_thread = threading.Thread(
+            target=self._glib_loop.run, name="vonr-glib", daemon=True)
+        self._glib_thread.start()
 
         self._tx_pipe = self._build_tx()
         self._rx_pipe = self._build_rx()
@@ -443,7 +452,7 @@ class VoNrMedia:
                     "(pt={}, {}Hz, in={} out={})", ue_ip, peer_ip, peer_port,
                     self.pt, self.clock_rate, self.audio_in, self.audio_out)
 
-    def _pulse_available(self) -> bool:
+    def _probe_pulse(self) -> bool:
         Gst = self.Gst
         try:
             p = Gst.parse_launch("pulsesrc num-buffers=1 ! fakesink")
@@ -454,6 +463,40 @@ class VoNrMedia:
             return not (msg and msg.type == Gst.MessageType.ERROR)
         except Exception:
             return False
+
+    def _pulse_available(self) -> bool:
+        """Probe PulseAudio; when running as root (e.g. dev backend or
+        installed .deb started from a root shell), libpulse rejects the
+        desktop user's socket on SO_PEERCRED unless PULSE_SERVER and
+        PULSE_COOKIE point at that user's runtime socket and cookie."""
+        if self._probe_pulse():
+            return True
+        if os.geteuid() != 0:
+            return False
+        for native in sorted(glob.glob("/run/user/[0-9]*/pulse/native")):
+            run_dir = os.path.dirname(os.path.dirname(native))
+            try:
+                pw = pwd.getpwuid(os.stat(run_dir).st_uid)
+            except (OSError, KeyError):
+                continue
+            cookies = [os.path.join(pw.pw_dir, ".config/pulse/cookie"),
+                       os.path.join(run_dir, "pulse/cookie")]
+            cookie = next((c for c in cookies if os.path.isfile(c)), None)
+            if not cookie:
+                continue
+            saved = {k: os.environ.get(k) for k in ("PULSE_SERVER", "PULSE_COOKIE")}
+            os.environ["PULSE_SERVER"] = f"unix:{native}"
+            os.environ["PULSE_COOKIE"] = cookie
+            if self._probe_pulse():
+                logger.info("[phone][media] using desktop PulseAudio {} "
+                            "(user={})", native, pw.pw_name)
+                return True
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        return False
 
     def _build_tx(self):
         Gst = self.Gst
@@ -468,6 +511,7 @@ class VoNrMedia:
             desc = (
                 f"{src_desc} name=capture ! audioconvert ! audioresample ! "
                 f"audio/x-raw,format=S16LE,rate={self.clock_rate},channels=1 ! "
+                f"level name=mic_level post-messages=true interval=200000000 ! "
                 f"voamrwbenc band-mode=2 ! rtpamrpay pt={self.pt} ! "
                 "appsink name=txsink emit-signals=true max-buffers=8 drop=true"
             )
@@ -478,6 +522,7 @@ class VoNrMedia:
                 bus = pipe.get_bus()
                 bus.add_signal_watch()
                 bus.connect("message::error", self._on_bus_error, "tx")
+                bus.connect("message::element", self._on_level_message, "tx")
                 pipe.set_state(Gst.State.PLAYING)
                 self.audio_in = label
                 if label == "tone":
@@ -503,7 +548,7 @@ class VoNrMedia:
             desc = (
                 f"appsrc name=rxsrc is-live=true format=time do-timestamp=true "
                 f"caps=application/x-rtp,media=audio,clock-rate={self.clock_rate},"
-                f"encoding-name={enc_name},payload={self.pt},octet-align=1 ! "
+                f"encoding-name={enc_name},payload={self.pt},octet-align=(string)1 ! "
                 f"rtpjitterbuffer latency=60 drop-on-latency=true ! "
                 f"rtpamrdepay ! {dec} ! audioconvert ! audioresample ! "
                 f"audio/x-raw,format=S16LE,rate={self.clock_rate},channels=1 ! "
@@ -525,6 +570,39 @@ class VoNrMedia:
     def _on_bus_error(self, _bus, msg, direction):
         err, dbg = msg.parse_error()
         logger.warning(f"[phone][media] GStreamer {direction} error: {err} ({dbg})")
+
+    def _on_level_message(self, _bus, msg, _direction):
+        """Track live microphone input level (dBFS) and flag silent mics."""
+        st = msg.get_structure()
+        if not st or st.get_name() != "level":
+            return
+        try:
+            peak = float(st.get_value("peak")[0])
+            rms = float(st.get_value("rms")[0])
+        except (TypeError, ValueError, IndexError):
+            return
+        # JSON cannot encode -inf; clamp digital silence to -100 dBFS.
+        self.mic_peak_db = round(max(-100.0, peak), 1)
+        self.mic_rms_db = round(max(-100.0, rms), 1)
+        if self.muted or self.audio_in == "tone":
+            self.mic_silent = False
+            self._silent_since = None
+            return
+        now = time.monotonic()
+        if self.mic_peak_db <= -90.0:
+            if self._silent_since is None:
+                self._silent_since = now
+            elif not self._silent_warned and now - self._silent_since >= 4.0:
+                self._silent_warned = True
+                logger.warning(
+                    "[phone][media] microphone input is silent (<-90 dBFS) "
+                    "on {} — check OS mic volume, mute switch, or VM audio "
+                    "input passthrough", self.audio_in)
+        else:
+            self._silent_since = None
+            self._silent_warned = False
+        self.mic_silent = self._silent_since is not None and \
+            (now - self._silent_since) >= 2.0
 
     def _on_tx_sample(self, appsink, _user):
         Gst = self.Gst
@@ -673,6 +751,9 @@ class VoNrMedia:
                 "rtt_ms": self.rtt_ms,
                 "audio_in": self.audio_in,
                 "audio_out": self.audio_out,
+                "mic_peak_db": self.mic_peak_db,
+                "mic_rms_db": self.mic_rms_db,
+                "mic_silent": self.mic_silent,
                 "muted": self.muted,
                 "engine": "gstreamer",
             }
@@ -686,6 +767,8 @@ class VoNrMedia:
                     pipe.set_state(self.Gst.State.NULL)
                 except Exception:
                     pass
+        if getattr(self, "_glib_loop", None) is not None:
+            self._glib_loop.quit()
         logger.info("[phone][media] GStreamer VoNR stopped (tx={} rx={})",
                     self.tx_packets, self.rx_packets)
 
@@ -783,13 +866,14 @@ class SipPhone:
         # Access-network info per TS 24.229: NR for 5G SA (VoNR), E-UTRAN for 4G
         imsi_digits = impi.split("@")[0]
         plmn = imsi_digits[:5] if len(imsi_digits) == 15 else "46009"
+        try:
+            tac_int = int(str(tac), 16)
+        except ValueError:
+            tac_int = 1
         if rat == "4g":
-            self._pan_info = "3GPP-E-UTRAN"
+            self._pan_info = (f"3GPP-E-UTRAN-FDD;utran-cell-id-3gpp="
+                              f"{plmn}{tac_int:04x}{int(nci):07x}")
         else:
-            try:
-                tac_int = int(str(tac), 16)
-            except ValueError:
-                tac_int = 1
             self._pan_info = (f"3GPP-NR;utran-cell-id-3gpp="
                               f"{plmn}{tac_int:06x}{int(nci):09x}")
         # INVITE watchdog: the outbound ESP-TCP stream may die silently
@@ -1834,9 +1918,9 @@ class SipPhone:
             "t=0 0\r\n"
             f"m=audio {self.RTP_PORT} RTP/AVP 104 102 96 97\r\n"
             "a=rtpmap:104 AMR-WB/16000/1\r\n"
-            "a=fmtp:104 mode-change-capability=2;max-red=0\r\n"
+            "a=fmtp:104 mode-change-capability=2;max-red=0;octet-align=1\r\n"
             "a=rtpmap:102 AMR/8000/1\r\n"
-            "a=fmtp:102 mode-change-capability=2;max-red=0\r\n"
+            "a=fmtp:102 mode-change-capability=2;max-red=0;octet-align=1\r\n"
             "a=rtpmap:96 telephone-event/16000\r\n"
             "a=fmtp:96 0-15\r\n"
             "a=rtpmap:97 telephone-event/8000\r\n"
@@ -2397,9 +2481,14 @@ class SipPhone:
             sdp += f"a=rtpmap:{p} {offer_rtpmap[p]}\r\n"
             fmtp = offer_fmtp.get(p)
             if not fmtp:
-                fmtp = ("mode-change-capability=2;max-red=0"
+                fmtp = ("mode-change-capability=2;max-red=0;octet-align=1"
                         if not offer_rtpmap[p].startswith("telephone-event")
                         else "0-15")
+            elif not offer_rtpmap[p].startswith("telephone-event") and \
+                    "octet-align" not in fmtp:
+                # GStreamer's rtpamrpay/rtpamrdepay only handle octet-aligned
+                # AMR frames (RFC 4867 octet-align=1).
+                fmtp += ";octet-align=1"
             sdp += f"a=fmtp:{p} {fmtp}\r\n"
         sdp += ("a=sendrecv\r\n"
                 f"a=rtcp:{self.RTP_PORT + 1}\r\n"
@@ -2481,7 +2570,8 @@ class SipPhone:
                                "(SIP Password)")
                 self.state = "failed"
                 self.on_event("sip", {"phase": "register",
-                                      "status": "rejected", "code": 401})
+                                      "status": "rejected", "code": 401,
+                                      "reason": msg.get("reason", "")})
             elif status == 200:
                 self.state = "registered"
                 self.registered_at = time.time()
@@ -2545,8 +2635,10 @@ class SipPhone:
                 # treat as failure if we get here again
                 self.state = "failed"
                 self.on_event("sip", {"phase": "register", "status": "rejected",
-                                      "code": status})
-                logger.error(f"[phone][sip] REGISTER rejected: 403 {hdrs}")
+                                      "code": status,
+                                      "reason": msg.get("reason", "")})
+                logger.error(f"[phone][sip] REGISTER rejected: {status} "
+                             f"{msg.get('reason', '')} {hdrs}")
             elif status in (408, 480, 500, 503, 504):
                 # Transient server failure (e.g. 480 "Diameter Cx interface
                 # failed" when PyHSS/icscf restarts at the I-CSCF) — retry

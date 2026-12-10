@@ -50,6 +50,9 @@ export interface PhoneCallRtp {
   rtt_ms: number | null;
   audio_in?: string;
   audio_out?: string;
+  mic_peak_db?: number | null;
+  mic_rms_db?: number | null;
+  mic_silent?: boolean;
   muted?: boolean;
   engine?: string;
 }

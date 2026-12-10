@@ -7,18 +7,6 @@ enabling concurrent multi-UE registration and PDU session establishment testing.
 """
 
 import sys
-import os
-
-# Add workspace libraries to Python path
-WORKSPACE_ROOT = '/root'
-PYCRATE_PATH = os.path.join(WORKSPACE_ROOT, 'pycrate')
-CRYPTOMOBILE_PATH = os.path.join(WORKSPACE_ROOT, 'CryptoMobile')
-
-if PYCRATE_PATH not in sys.path:
-    sys.path.insert(0, PYCRATE_PATH)
-if CRYPTOMOBILE_PATH not in sys.path:
-    sys.path.insert(0, CRYPTOMOBILE_PATH)
-
 import time
 import queue
 import threading
@@ -37,7 +25,7 @@ try:
     from pycrate_asn1dir.NGAP import NGAP_PDU_Descriptions
 except ImportError as e:
     print(f"Error importing required packages: {e}")
-    print("Please run: bash setup.sh")
+    print("Please run: pip3 install -r backend/requirements.txt")
     sys.exit(1)
 
 from coresimrunner.integration.integrated_messages import NGAPSetupReqeust
@@ -187,8 +175,8 @@ class IntegratedGNB:
         )
         plmn = self.mcc + self.mnc
         if self.start_imsi:
-            first_imsi = validate_imsi(self.start_imsi, plmn)
-            start_suffix10 = int(msin_of(first_imsi, plmn))
+            first_imsi = validate_imsi(self.start_imsi)
+            start_suffix10 = int(first_imsi[-10:])
         else:
             start_suffix10 = int(self.start_suffix10)
         logger.info(f"Initializing {self.number_of_ues} UEs...")
@@ -196,7 +184,10 @@ class IntegratedGNB:
         for idx, ueid in tqdm(enumerate(range(start_suffix10, start_suffix10 + self.number_of_ues)), desc="Initializing UEs"):
             # Generate IMEI SV for this UE
             current_imeisv = '{:016d}'.format(ueid)
-            full_imsi = build_imsi(plmn, str(ueid))
+            if self.start_imsi:
+                full_imsi = f"{first_imsi[:-10]}{ueid:010d}"
+            else:
+                full_imsi = build_imsi(plmn, str(ueid))
             
             ue = IntegratedUE(
                 mcc=self.mcc, 

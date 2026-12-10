@@ -207,7 +207,7 @@ onMounted(async () => {
           :class="{ active: mode === m }"
           @click="mode = m"
         >
-          {{ m === 'sip' ? 'SIP Dialer' : '5G IMS Dialer' }}
+          {{ m === 'sip' ? 'SIP Dialer' : 'IMS Dialer' }}
         </button>
       </div>
 

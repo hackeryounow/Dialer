@@ -75,7 +75,7 @@ The application combines a Vue 3 + Tauri desktop interface with a local Python (
 - **Python dependencies**:
 
   ```bash
-  pip3 install fastapi uvicorn loguru pydantic pycrate CryptoMobile pycryptodome pysctp
+  pip3 install -r backend/requirements.txt
   ```
 
 #### Build Steps
@@ -107,7 +107,7 @@ The resulting installer is written to `src-tauri/target/release/bundle/deb/diale
 
 ### IMS Dialer (VoNR / VoLTE / VoWiFi)
 
-1. Select **5G IMS Dialer** in the top bar (or open **+ → IMS UE1 (Slot 0)** and **IMS UE2 (Slot 1)** in two windows).
+1. Select **IMS Dialer** in the top bar (or open **+ → IMS UE1 (Slot 0)** and **IMS UE2 (Slot 1)** in two windows).
 2. Click the gear icon (or maximize the window) to review **IMS UE Settings**:
    - **Core / AMF Address** and **P-CSCF Address**
    - **IMSI**, **MSISDN**, **Ki / OPc**, **Realm**, and **Network Type** (`5G NR` or `4G LTE`)
