@@ -1,0 +1,41 @@
+# ── Node / Frontend ─────────────────────────────
+node_modules/
+dist/
+dist-ssr/
+*.tsbuildinfo
+*.local
+
+# ── Rust / Tauri ────────────────────────────────
+# Keep src-tauri/vendor/ tracked: Cargo.toml patches wry from there.
+src-tauri/target/
+src-tauri/gen/
+
+# ── Python / Backend ────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+
+
+# ── Logs & temporary artifacts ──────────────────
+*.log
+.smoke_*
+*.deb
+*.AppImage
+*.rpm
+*.msi
+*.exe
+
+# ── OS & Editor ─────────────────────────────────
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~

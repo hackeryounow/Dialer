@@ -1,0 +1,285 @@
+/* UEPhone — dark IMS console theme (ported from the RANtern dialer design) */
+
+:root {
+  --mono: Consolas, 'Liberation Mono', Menlo, monospace;
+  --bg-page: #05070d;
+  --card-border: rgba(59, 130, 246, 0.16);
+  --card-border-soft: rgba(59, 130, 246, 0.12);
+  --text-hi: #f0f4ff;
+  --text: #e2e8f0;
+  --text-dim: #8aa0c0;
+  --text-mute: #64748b;
+  --text-faint: #475569;
+  --accent: #7dd3fc;
+  --row-border: rgba(148, 163, 184, 0.07);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+}
+
+body {
+  background:
+    radial-gradient(1200px 500px at 70% -10%, rgba(37, 99, 235, 0.12), transparent 60%),
+    var(--bg-page);
+  color: var(--text);
+  font-family: 'Segoe UI', 'Helvetica Neue', Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-size: 13px;
+  overflow: hidden;
+  user-select: none;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.35);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ── shared form control ─────────────────────────────────────── */
+.cfg-input {
+  width: 100%;
+  background: rgba(9, 14, 26, 0.75);
+  border: 1px solid rgba(59, 130, 246, 0.18);
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 12px;
+  padding: 6px 10px;
+  font-family: var(--mono);
+  outline: none;
+}
+.cfg-input:focus {
+  border-color: rgba(59, 130, 246, 0.45);
+}
+.cfg-input[readonly] {
+  color: #7a8db0;
+}
+select.cfg-input {
+  cursor: pointer;
+  /* WebKitGTK draws native GTK chrome for <select> unless appearance is
+     stripped — which ignores our dark background and renders white. */
+  -webkit-appearance: none;
+  appearance: none;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path d='M1 1l4 4 4-4' fill='none' stroke='%2394a3b8' stroke-width='1.5' stroke-linecap='round'/></svg>");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  padding-right: 26px;
+}
+select.cfg-input option {
+  background: #0d1424;
+}
+
+/* ── buttons ─────────────────────────────────────────────────── */
+.btn-primary {
+  width: 100%;
+  height: 38px;
+  border-radius: 9px;
+  border: none;
+  cursor: pointer;
+  background: linear-gradient(135deg, #2563eb, #1d4ed8);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 700;
+  box-shadow: 0 4px 16px rgba(37, 99, 235, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.btn-primary:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+.btn-danger-outline {
+  width: 100%;
+  height: 38px;
+  border-radius: 9px;
+  cursor: pointer;
+  background: rgba(239, 68, 68, 0.12);
+  color: #f87171;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  font-size: 12.5px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.btn-ghost {
+  padding: 5px 14px;
+  border-radius: 6px;
+  font-size: 12px;
+  cursor: pointer;
+  border: 1px solid #1e3a5f;
+  background: #0e2438;
+  color: var(--accent);
+}
+
+/* ── panel grid ──────────────────────────────────────────────── */
+.console-grid {
+  display: grid;
+  grid-template-columns: 310px minmax(330px, 1fr) 400px;
+  gap: 14px;
+  height: 100%;
+  min-height: 0;
+}
+.console-grid.left-collapsed {
+  grid-template-columns: minmax(330px, 1fr) 400px;
+}
+.console-grid.left-collapsed .console-col-left {
+  display: none;
+}
+.console-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.console-col-center {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* medium window: omit the right status/log column */
+@media (max-width: 1179px) {
+  .console-grid {
+    grid-template-columns: 300px minmax(0, 1fr);
+  }
+  .console-grid.left-collapsed {
+    grid-template-columns: minmax(0, 680px);
+    justify-content: center;
+  }
+  .console-col-right {
+    display: none;
+  }
+}
+
+/* narrow window: dialer only; configuration becomes a slide-over drawer */
+@media (max-width: 859px) {
+  .console-grid,
+  .console-grid.left-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .console-col-left {
+    display: none;
+  }
+  .console-grid.drawer-open .console-col-left {
+    display: flex;
+    position: fixed;
+    top: 76px;
+    left: 14px;
+    bottom: 14px;
+    width: min(340px, calc(100vw - 28px));
+    z-index: 1001;
+    padding: 12px;
+    background: rgba(8, 13, 24, 0.98);
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6);
+    animation: drawer-in 0.2s ease;
+  }
+}
+
+/* Maximized window: always expand to the full three-column console,
+   overriding the compact/narrow breakpoints above. */
+.console-grid.is-maximized,
+.console-grid.is-maximized.left-collapsed {
+  grid-template-columns: minmax(260px, 310px) minmax(0, 1fr) minmax(320px, 400px);
+}
+.console-grid.is-maximized.left-collapsed {
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 400px);
+  justify-content: stretch;
+}
+.console-grid.is-maximized .console-col-right,
+.console-grid.is-maximized:not(.left-collapsed) .console-col-left {
+  display: flex;
+}
+
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(2, 6, 16, 0.62);
+}
+@keyframes drawer-in {
+  from { opacity: 0; transform: translateX(-16px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+.mono {
+  font-family: var(--mono);
+}
+
+/* small key-value cell inside the two-column Call Session grid */
+.session-cell {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 2px;
+  border-bottom: 1px solid var(--row-border);
+}
+.session-cell .sc-label {
+  color: var(--text-dim);
+  font-size: 11.5px;
+}
+.session-cell .sc-value {
+  color: var(--text);
+  font-size: 11.5px;
+  font-family: var(--mono);
+  font-weight: 600;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* toast notifications (top-center, transient) */
+.toast-wrap {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+.toast {
+  padding: 8px 16px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-hi);
+  background: rgba(13, 22, 41, 0.95);
+  border: 1px solid var(--card-border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  animation: toast-in 0.18s ease;
+}
+.toast.success { border-color: rgba(34, 197, 94, 0.5); color: #4ade80; }
+.toast.error { border-color: rgba(239, 68, 68, 0.5); color: #f87171; }
+.toast.warning { border-color: rgba(250, 173, 20, 0.5); color: #fbbf24; }
+.toast.info { border-color: rgba(59, 130, 246, 0.5); color: #93c5fd; }
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
