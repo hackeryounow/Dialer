@@ -10,6 +10,10 @@ Dialer is a lightweight Linux softphone for testing voice calls. It can register
 
 The application combines a Vue 3 + Tauri desktop interface with a local Python (FastAPI) sidecar. All SIP/IMS signaling and RTP media are processed natively on the host using GStreamer, providing real microphone capture, speaker playback, IPsec-ESP security, and live call-quality metrics without relying on browser WebRTC support.
 
+<p align="center">
+  <img src="docs/images/ims-dialer-compact.png" alt="Dialer IMS Dialer compact window" width="360">
+</p>
+
 ## Features
 
 - **SIP Softphone**
@@ -133,6 +137,7 @@ Each window derives its subscriber index (`INITIAL_IMSI_INDEX + slot`) and gNB I
 
 ```text
 Dialer/
+├── docs/images/                # Application screenshots
 ├── src/                        # Vue 3 + TypeScript frontend
 │   ├── components/             # SIP / IMS panels and console UI kit
 │   ├── composables/            # Phone, SIP, responsive layout, and health state
