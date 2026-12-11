@@ -1,0 +1,9 @@
+.git/
+node_modules/
+dist/
+src-tauri/target/
+packaging/.build/
+packaging/dist/
+packaging/venv/
+**/__pycache__/
+*.py[cod]

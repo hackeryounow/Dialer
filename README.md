@@ -1,7 +1,7 @@
 # Dialer
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Ubuntu%2020.04%2B-orange.svg)](https://ubuntu.com/)
+[![Platform](https://img.shields.io/badge/Platform-Ubuntu%2020.04%20%26%2022.04-orange.svg)](https://ubuntu.com/)
 [![Tauri](https://img.shields.io/badge/Tauri-v1-24C8DB.svg)](https://tauri.app/)
 [![Vue 3](https://img.shields.io/badge/Vue-3-42B883.svg)](https://vuejs.org/)
 [![GStreamer](https://img.shields.io/badge/Media-GStreamer-336791.svg)](https://gstreamer.freedesktop.org/)
@@ -34,52 +34,69 @@ The application combines a Vue 3 + Tauri desktop interface with a local Python (
 
 ## Installation
 
-### Pre-built Package (Ubuntu 20.04+ / amd64)
+### Pre-built Packages (Ubuntu 20.04 / 22.04, amd64)
 
-1. Download the latest `.deb` package from the [GitHub Releases](https://github.com/hackeryounow/Dialer/releases) page (e.g. `Dialer_0.1.0_amd64_ubuntu20.04.deb`).
-2. Install the package:
+Download the package matching your Ubuntu release from the [GitHub Releases](https://github.com/hackeryounow/Dialer/releases) page, or use the locally built files in `packaging/dist/`:
 
-   ```bash
-   sudo dpkg -i Dialer_0.1.0_amd64_ubuntu20.04.deb
-   # If any system dependencies are missing:
-   sudo apt-get install -f
-   ```
+| Ubuntu release | Package |
+| --- | --- |
+| Ubuntu 20.04 | `Dialer_0.1.1_amd64_ubuntu20.04.deb` |
+| Ubuntu 22.04 | `Dialer_0.1.1_amd64_ubuntu22.04.deb` |
 
-3. Launch **Dialer** from your application menu, or run `dialer` in a terminal:
+Install with `apt` so the system dependencies declared in `Depends` are resolved automatically:
 
-   ```bash
-   # Default compact window
-   dialer
+```bash
+# Ubuntu 20.04
+sudo apt install ./Dialer_0.1.1_amd64_ubuntu20.04.deb
 
-   # Open directly into IMS mode with a fixed UE slot (0 = UE1, 1 = UE2)
-   dialer --mode ims --slot 0
-   dialer --mode ims --slot 1
-   ```
+# Ubuntu 22.04
+sudo apt install ./Dialer_0.1.1_amd64_ubuntu22.04.deb
+```
+
+This installs WebKitGTK/GTK, the Python runtime, PyGObject, SCTP, GStreamer plugins, and PulseAudio utilities as needed. Each package also bundles a self-contained Python virtual environment, so **end users do not need `pip`, `python3-pip`, or any manual `pip install`**.
+
+> `sudo dpkg -i` does not resolve dependencies by itself. If you use `dpkg`, run `sudo apt-get install -f` afterward to install any missing system packages.
+
+Launch **Dialer** from your application menu, or run `dialer` in a terminal:
+
+```bash
+# Default compact window
+dialer
+
+# Open directly into IMS mode with a fixed UE slot (0 = UE1, 1 = UE2)
+dialer --mode ims --slot 0
+dialer --mode ims --slot 1
+```
 
 ### Build from Source
 
 #### Prerequisites
 
-- **OS**: Ubuntu 20.04 or newer (x86_64)
-- **Toolchains**: Node.js 18+, Rust 1.70+ (`cargo`), Python 3.8+
+- **OS**: Ubuntu 20.04 or 22.04 (x86_64)
+- **Toolchains**: Node.js 18+, Rust 1.70+ (`cargo`), Python 3.8+ (3.8 on Ubuntu 20.04, 3.10 on Ubuntu 22.04)
 - **System libraries**:
 
   ```bash
   sudo apt-get update
   sudo apt-get install -y \
-    build-essential curl wget file libssl-dev libgtk-3-dev \
-    libayatana-appindicator3-dev librsvg2-dev libwebkit2gtk-4.0-dev \
-    python3 python3-pip python3-gi \
+    build-essential pkg-config curl wget file ca-certificates git \
+    libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+    libwebkit2gtk-4.0-dev \
+    python3 python3-dev python3-venv python3-gi libsctp-dev \
     gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 \
     gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
     gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav \
-    libsctp-dev pulseaudio-utils
+    pulseaudio-utils
   ```
 
-- **Python dependencies**:
+- **Python dependencies for development** (installed into the project venv, not system-wide):
 
   ```bash
-  pip3 install -r backend/requirements.txt
+  python3 -m venv packaging/venv
+  packaging/venv/bin/python3 -m pip install --upgrade pip
+  packaging/venv/bin/python3 -m pip install -r backend/requirements.txt
+  VENV_SITE="$(packaging/venv/bin/python3 -c 'import site; print(site.getsitepackages()[0])')"
+  echo "/usr/lib/python3/dist-packages" > "$VENV_SITE/dialer_system.pth"
   ```
 
 #### Build Steps
@@ -87,16 +104,33 @@ The application combines a Vue 3 + Tauri desktop interface with a local Python (
 ```bash
 git clone https://github.com/hackeryounow/Dialer.git
 cd Dialer
-npm install
+npm ci
 
 # Development mode (hot-reload frontend + Tauri shell + Python sidecar)
 npx tauri dev
 
-# Production build (.deb and .AppImage)
+# Production build (.deb)
 npx tauri build --bundles deb
 ```
 
-The resulting installer is written to `src-tauri/target/release/bundle/deb/dialer_0.1.0_amd64.deb`.
+The resulting installer is written to `src-tauri/target/release/bundle/deb/dialer_0.1.1_amd64.deb`.
+
+#### Reproducible Ubuntu 20.04 and 22.04 Packages (Docker)
+
+Use the two-stage build to keep system and Python dependencies in reusable images:
+
+```bash
+# Stage 1: build and verify the dependency images (apt + Python venv)
+bash packaging/build_deps_images.sh 20.04 22.04
+
+# Stage 2: package using those images; apt/pip are not reinstalled
+bash packaging/build_all_debs.sh 20.04 22.04
+```
+
+The resulting packages are:
+
+- `packaging/dist/Dialer_0.1.1_amd64_ubuntu20.04.deb`
+- `packaging/dist/Dialer_0.1.1_amd64_ubuntu22.04.deb`
 
 > **Note**: `Cargo.toml` patches `wry` with the in-tree copy under `src-tauri/vendor/wry` to enable WebRTC / `getUserMedia` permission handling on WebKitGTK. Keep this directory intact when building.
 

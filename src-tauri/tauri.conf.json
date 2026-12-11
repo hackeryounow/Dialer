@@ -8,7 +8,7 @@
   },
   "package": {
     "productName": "Dialer",
-    "version": "0.1.0"
+    "version": "0.1.1"
   },
   "tauri": {
     "allowlist": {
@@ -24,12 +24,12 @@
         "icons/128x128@2x.png",
         "icons/icon.png"
       ],
-      "resources": ["../backend"],
+      "resources": ["../backend", "../packaging/venv"],
       "deb": {
         "depends": [
           "libwebkit2gtk-4.0-37",
           "python3",
-          "python3-pip",
+          "libsctp1",
           "python3-gi",
           "gir1.2-gstreamer-1.0",
           "gir1.2-gst-plugins-base-1.0",

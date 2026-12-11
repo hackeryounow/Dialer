@@ -19,8 +19,9 @@ __pycache__/
 .ruff_cache/
 .venv/
 venv/
-
-
+packaging/venv/
+packaging/.build/
+packaging/dist/
 
 # ── Logs & temporary artifacts ──────────────────
 *.log

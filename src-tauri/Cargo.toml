@@ -1,6 +1,6 @@
 [package]
 name = "uephone"
-version = "0.1.0"
+version = "0.1.1"
 description = "Dialer — desktop IMS dialer console (5G/4G + SIP)"
 authors = ["UEPhone"]
 license = "MIT"

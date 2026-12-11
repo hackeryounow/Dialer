@@ -139,6 +139,33 @@ fn backend_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
     None
 }
 
+/// Locate the Python interpreter. Production packages bundle a self-contained
+/// venv (`packaging/venv`) so target machines need no `pip install`. Never
+/// canonicalize `venv/bin/python3` itself: resolving its symlink would point
+/// back to the system interpreter and lose the virtual environment.
+fn python_executable(app: &tauri::AppHandle) -> PathBuf {
+    if let Some(res) = app.path_resolver().resource_dir() {
+        for candidate in [
+            res.join("packaging").join("venv").join("bin").join("python3"),
+            res.join("_up_").join("packaging").join("venv").join("bin").join("python3"),
+        ] {
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    let dev_venv = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("packaging")
+        .join("venv")
+        .join("bin")
+        .join("python3");
+    if dev_venv.is_file() {
+        return dev_venv;
+    }
+    PathBuf::from("python3")
+}
+
 fn spawn_backend(app: &tauri::AppHandle, slot_hint: Option<u32>) -> BackendState {
     // 1. Optional dev mode: reuse a manually started backend when explicitly
     // requested. Normal launches always get a dedicated sidecar so multiple
@@ -163,12 +190,13 @@ fn spawn_backend(app: &tauri::AppHandle, slot_hint: Option<u32>) -> BackendState
             child: Mutex::new(None),
         };
     };
+    let python = python_executable(app);
     for port in PORT_RANGE {
         if !port_free(port) {
             continue;
         }
         let slot = slot_hint.unwrap_or(port.saturating_sub(PORT_RANGE.start) as u32);
-        let spawned = Command::new("python3")
+        let spawned = Command::new(&python)
             .args([
                 "-m",
                 "uvicorn",
