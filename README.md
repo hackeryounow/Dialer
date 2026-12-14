@@ -41,17 +41,17 @@ Download the package matching your Ubuntu release from the [GitHub Releases](htt
 
 | Ubuntu release | Package |
 | --- | --- |
-| Ubuntu 20.04 | `Dialer_0.1.1_amd64_ubuntu20.04.deb` |
-| Ubuntu 22.04 | `Dialer_0.1.1_amd64_ubuntu22.04.deb` |
+| Ubuntu 20.04 | `Dialer_0.1.2_amd64_ubuntu20.04.deb` |
+| Ubuntu 22.04 | `Dialer_0.1.2_amd64_ubuntu22.04.deb` |
 
 Install with `apt` so the system dependencies declared in `Depends` are resolved automatically:
 
 ```bash
 # Ubuntu 20.04
-sudo apt install ./Dialer_0.1.1_amd64_ubuntu20.04.deb
+sudo apt install ./Dialer_0.1.2_amd64_ubuntu20.04.deb
 
 # Ubuntu 22.04
-sudo apt install ./Dialer_0.1.1_amd64_ubuntu22.04.deb
+sudo apt install ./Dialer_0.1.2_amd64_ubuntu22.04.deb
 ```
 
 This installs WebKitGTK/GTK, the Python runtime, PyGObject, SCTP, GStreamer plugins, and PulseAudio utilities as needed. Each package also bundles a self-contained Python virtual environment, so **end users do not need `pip`, `python3-pip`, or any manual `pip install`**.
@@ -114,7 +114,7 @@ npx tauri dev
 npx tauri build --bundles deb
 ```
 
-The resulting installer is written to `src-tauri/target/release/bundle/deb/dialer_0.1.1_amd64.deb`.
+The resulting installer is written to `src-tauri/target/release/bundle/deb/dialer_0.1.2_amd64.deb`.
 
 #### Reproducible Ubuntu 20.04 and 22.04 Packages (Docker)
 
@@ -130,8 +130,8 @@ bash packaging/build_all_debs.sh 20.04 22.04
 
 The resulting packages are:
 
-- `packaging/dist/Dialer_0.1.1_amd64_ubuntu20.04.deb`
-- `packaging/dist/Dialer_0.1.1_amd64_ubuntu22.04.deb`
+- `packaging/dist/Dialer_0.1.2_amd64_ubuntu20.04.deb`
+- `packaging/dist/Dialer_0.1.2_amd64_ubuntu22.04.deb`
 
 > **Note**: `Cargo.toml` patches `wry` with the in-tree copy under `src-tauri/vendor/wry` to enable WebRTC / `getUserMedia` permission handling on WebKitGTK. Keep this directory intact when building.
 
