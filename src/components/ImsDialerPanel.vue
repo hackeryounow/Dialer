@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
- * ImsDialerPanel.vue — the simulated 5G/4G phone console
- * (NGAP/S1AP attach, GTP-U user plane, IMS VoNR/VoLTE dialing).
+ * ImsDialerPanel.vue — the simulated 5G/4G/VoWiFi phone console
+ * (NGAP/S1AP/SWu attach, GTP-U/ESP user plane, IMS VoNR/VoLTE/VoWiFi dialing).
  *
  * Console layout:
  *   Left   : Configuration (IMS UE settings) + Server Status
@@ -80,6 +80,9 @@ function loadSimForProfile(d: typeof defaults.value) {
   if (!saved?.upf_address) {
     sim.upf_address = sim.core_address;
   }
+  if (!saved?.epdg_address) {
+    sim.epdg_address = sim.core_address;
+  }
   if (!saved?.realm) {
     const im = (sim.imsi || d.imsi || '').slice(0, 5);
     sim.realm = `ims.mnc${parseInt(im.slice(3, 5) || '0', 10).toString().padStart(3, '0')}.mcc${im.slice(0, 3)}.3gppnetwork.org`;
@@ -108,7 +111,10 @@ watch(
   () => sim.core_address,
   (val, oldVal) => {
     if (!loadedForProfile) return;
-    if (val && val !== oldVal) sim.upf_address = val;
+    if (val && val !== oldVal) {
+      sim.upf_address = val;
+      if (!sim.epdg_address || sim.epdg_address === oldVal) sim.epdg_address = val;
+    }
   },
 );
 watch(
@@ -128,14 +134,17 @@ const ATTACH_LABELS: Record<string, string> = {
   ngap: 'NGSetup → AMF',
   enb: 'eNB setup',
   s1ap: 'S1Setup → MME',
+  swu: 'SWu · IKEv2/EAP-AKA → ePDG',
   sip: 'IMS REGISTER',
 };
 
 function attachLabel(step: string): string {
-  const fourG = (state.sim.rat || sim.rat) === '4g';
+  const rat = state.sim.rat || sim.rat;
+  const fourG = rat === '4g';
+  const wifi = rat === 'vowifi';
   if (step === 'nas') return fourG ? 'NAS Attach' : 'NAS Registration';
-  if (step === 'pdu_internet') return fourG ? 'PDN · internet' : 'PDU · internet';
-  if (step === 'pdu_ims') return fourG ? 'PDN · ims' : 'PDU · ims';
+  if (step === 'pdu_internet') return wifi ? 'PDN · ims (SWu)' : fourG ? 'PDN · internet' : 'PDU · internet';
+  if (step === 'pdu_ims') return fourG || wifi ? 'IMS · P-CSCF' : 'PDU · ims';
   return ATTACH_LABELS[step] || step;
 }
 
@@ -181,7 +190,13 @@ const unsubWs = subscribeWs((type, data) => {
 onUnmounted(unsubWs);
 
 // ── derived state ──
-const is4g = computed(() => (state.sim.rat || sim.rat || '5g') === '4g');
+const activeRat = computed(() => state.sim.rat || sim.rat || '5g');
+const is4g = computed(() => activeRat.value === '4g');
+const isVowifi = computed(() => activeRat.value === 'vowifi');
+const ratShort = computed(() => (isVowifi.value ? 'Wi-Fi' : is4g.value ? '4G' : '5G'));
+const authLabel = computed(() =>
+  isVowifi.value ? 'EAP-AKA (SWu)' : is4g.value ? 'EPS AKA' : '5G AKA',
+);
 const attached = computed(() => state.phase === 'attached' || state.phase === 'ims_registered');
 const imsRegistered = computed(() => state.sip_state === 'registered');
 
@@ -191,7 +206,7 @@ watch(
   () => {
     if (!backendChecked.value) emit('env', { tone: 'amber', title: 'Checking', sub: 'Probing sidecar backend…' });
     else if (!backendUp.value) emit('env', { tone: 'red', title: 'Offline', sub: 'Backend not running' });
-    else if (imsRegistered.value) emit('env', { tone: 'green', title: 'Connected', sub: `${is4g.value ? '4G' : '5G'} Core & IMS Ready` });
+    else if (imsRegistered.value) emit('env', { tone: 'green', title: 'Connected', sub: `${ratShort.value} Core & IMS Ready` });
     else if (attached.value) emit('env', { tone: 'amber', title: 'Core Ready', sub: 'IMS not registered' });
     else emit('env', { tone: 'amber', title: 'Ready', sub: 'UE not attached' });
   },
@@ -303,7 +318,8 @@ async function handleRegister() {
       toastSuccess('Deregistered — airplane mode ON');
     } else {
       await toggleAirplane(false, { ...sim });
-      toastInfo(`Attaching to ${sim.rat === '4g' ? '4G' : '5G'} core…`);
+      const target = sim.rat === 'vowifi' ? 'Wi-Fi (SWu)' : sim.rat === '4g' ? '4G' : '5G';
+      toastInfo(`Attaching to ${target} core…`);
     }
   } catch (e: any) {
     toastError(String(e?.message || e));
@@ -389,16 +405,23 @@ function svcRow(done: boolean, starting: boolean, failed: boolean) {
 
 const coreRow = computed(() =>
   svcRow(
-    attached.value || stepStatus('ngap') === 'done' || stepStatus('s1ap') === 'done',
+    attached.value ||
+      stepStatus('ngap') === 'done' ||
+      stepStatus('s1ap') === 'done' ||
+      stepStatus('swu') === 'done',
     state.phase === 'attaching',
-    false,
+    stepStatus('swu') === 'failed',
   ),
 );
 const imsRow = computed(() =>
   svcRow(imsRegistered.value, state.sip_state === 'registering', state.sip_state === 'failed'),
 );
 const hssRow = computed(() =>
-  svcRow(stepStatus('nas') === 'done', state.phase === 'attaching', stepStatus('nas') === 'failed'),
+  svcRow(
+    stepStatus('nas') === 'done' || stepStatus('swu') === 'done',
+    state.phase === 'attaching',
+    stepStatus('nas') === 'failed',
+  ),
 );
 const pcfRow = computed(() =>
   svcRow(
@@ -434,7 +457,7 @@ const panelPill = computed(() =>
         : state.phase === 'attaching'
           ? 'Attaching'
           : attached.value
-            ? `${is4g.value ? '4G' : '5G'} Connected`
+            ? `${ratShort.value} Connected`
             : 'No Service',
 );
 const panelPillTone = computed<Tone>(() =>
@@ -451,7 +474,9 @@ const panelPillTone = computed<Tone>(() =>
             : 'gray',
 );
 
-const ratBadge = computed(() => (attached.value ? (is4g.value ? 'LTE' : '5G') : null));
+const ratBadge = computed(() =>
+  attached.value ? (isVowifi.value ? 'Wi-Fi' : is4g.value ? 'LTE' : '5G') : null,
+);
 
 const advFields: { key: keyof PhoneSimConfig; label: string }[] = [
   { key: 'ki', label: 'Ki (K)' },
@@ -459,6 +484,7 @@ const advFields: { key: keyof PhoneSimConfig; label: string }[] = [
   { key: 'sip_password', label: 'SIP Password' },
   { key: 'mcc', label: 'MCC' },
   { key: 'mnc', label: 'MNC' },
+  { key: 'epdg_address', label: 'ePDG Addr' },
   { key: 'upf_address', label: 'UPF N3' },
   { key: 'gnb_address', label: 'gNB IP' },
 ];
@@ -488,6 +514,7 @@ const audioDevLabel = (dev?: string) => {
           <select class="cfg-input" v-model="sim.rat">
             <option value="5g">5G NR (NGAP · VoNR)</option>
             <option value="4g">4G LTE (S1AP · VoLTE)</option>
+            <option value="vowifi">Wi-Fi (SWu · VoWiFi)</option>
           </select>
         </CfgField>
         <CfgField label="Core Addr">
@@ -503,8 +530,8 @@ const audioDevLabel = (dev?: string) => {
           <input class="cfg-input" :value="impu === '-' ? '' : impu" readonly title="Derived from MSISDN + domain" />
         </CfgField>
         <CfgField label="Authentication">
-          <select class="cfg-input" :value="is4g ? 'EPS AKA' : '5G AKA'">
-            <option :value="is4g ? 'EPS AKA' : '5G AKA'">{{ is4g ? 'EPS AKA' : '5G AKA' }}</option>
+          <select class="cfg-input" :value="authLabel">
+            <option :value="authLabel">{{ authLabel }}</option>
           </select>
         </CfgField>
         <CfgField label="P-CSCF Address">
@@ -540,7 +567,7 @@ const audioDevLabel = (dev?: string) => {
                 : 'Detaching…'
               : attached
                 ? 'Deregister (Airplane ON)'
-                : `Register to ${sim.rat === '4g' ? '4G' : '5G'} IMS`
+                : `Register to ${sim.rat === 'vowifi' ? 'Wi-Fi' : sim.rat === '4g' ? '4G' : '5G'} IMS`
           }}
         </button>
         <div v-if="state.phase === 'error' && state.error" class="error-text">{{ state.error }}</div>
@@ -554,7 +581,7 @@ const audioDevLabel = (dev?: string) => {
           </Pill>
         </template>
         <ServerRow
-          :label="is4g ? '4G Core (MME/SGW/PGW)' : '5G Core (AMF/SMF/UPF)'"
+          :label="isVowifi ? 'ePDG (SWu · IKEv2/IPsec)' : is4g ? '4G Core (MME/SGW/PGW)' : '5G Core (AMF/SMF/UPF)'"
           v-bind="coreRow"
         />
         <ServerRow label="IMS (P-CSCF/I-CSCF/S-CSCF)" v-bind="imsRow" />
@@ -563,6 +590,10 @@ const audioDevLabel = (dev?: string) => {
         <ServerRow label="Media (RTP)" v-bind="mediaRow" last />
         <div v-if="backendChecked && !backendUp" class="hint-block">
           The sidecar backend is not reachable — restart the app or check the Python environment.
+        </div>
+        <div v-else-if="!attached && state.phase !== 'attaching' && isVowifi" class="hint-block">
+          Make sure the ePDG (UDP 500/4500) and IMS stack are running at the core address.
+          The SWu tunnel runs in user space — no root or TUN device required.
         </div>
         <div v-else-if="!attached && state.phase !== 'attaching'" class="hint-block">
           Make sure the {{ is4g ? '4G (EPC)' : '5G' }} core network with an IMS stack is running
@@ -580,6 +611,7 @@ const audioDevLabel = (dev?: string) => {
         :service="attached"
         :badge="ratBadge"
         :hd="imsRegistered"
+        :wifi="isVowifi"
         :tx-active="txActive"
         :rx-active="rxActive"
         v-model:identity="identityValue"
@@ -701,7 +733,7 @@ const audioDevLabel = (dev?: string) => {
           </div>
           <div class="session-cell">
             <span class="sc-label">Call Type</span>
-            <span class="sc-value">{{ is4g ? 'IMS Voice (VoLTE)' : 'IMS Voice (VoNR)' }}</span>
+            <span class="sc-value">{{ isVowifi ? 'IMS Voice (VoWiFi)' : is4g ? 'IMS Voice (VoLTE)' : 'IMS Voice (VoNR)' }}</span>
           </div>
           <div class="session-cell">
             <span class="sc-label">RTP Address (Remote)</span>

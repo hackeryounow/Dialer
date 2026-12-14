@@ -68,13 +68,14 @@ export interface PhoneState {
     mnc?: string;
     core_address?: string;
     pcscf_address?: string;
+    epdg_address?: string;
     upf_address?: string;
     realm?: string;
     rat?: string;
   };
   session: {
-    internet?: { ip: string; teid: string };
-    ims?: { ip: string; teid: string };
+    internet?: { ip: string; teid?: string; apn?: string; epdg?: string };
+    ims?: { ip: string; teid?: string; pcscf?: string; apn?: string };
   };
   sip_state: 'unregistered' | 'registering' | 'registered' | 'failed';
   sip_error?: string | null;

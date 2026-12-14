@@ -22,8 +22,9 @@ The application combines a Vue 3 + Tauri desktop interface with a local Python (
   - In-call controls: mute, hold/resume, DTMF keypad, and hang-up.
 - **IMS & Cellular Voice Testing**
   - 5G Standalone (VoNR) registration, PDU session establishment, and dedicated QoS flow (QFI) setup.
-  - LTE (VoLTE) attach and PDN connectivity, plus Wi-Fi (VoWiFi) IMS registration.
+  - LTE (VoLTE) attach and PDN connectivity, plus Wi-Fi (VoWiFi) over SWu (IKEv2 + EAP-AKA + IPsec ESP) with `ims` APN.
   - 3GPP AKA / Milenage authentication (`5G_AKA`, `AKAv1-MD5`) and `IPsec-ESP` (`hmac-sha-1-96` + `aes-cbc`) signaling per TS 33.203.
+  - Automatic SWu NAT traversal: raw ESP (IP proto 50) on non-NAT networks and UDP 4500 encapsulation when NAT is detected.
   - AMR-WB / AMR-NB voice codecs with RTCP SR/RR statistics (RTT, jitter, packet loss).
 - **Multi-Window & Multi-UE Testing**
   - Each window runs an isolated backend sidecar, allowing multiple SIP extensions (e.g. `1001` and `1002`) or IMS subscribers (UE1 / UE2) to call each other on the same machine.
@@ -147,11 +148,40 @@ The resulting packages are:
 
 1. Select **IMS Dialer** in the top bar (or open **+ → IMS UE1 (Slot 0)** and **IMS UE2 (Slot 1)** in two windows).
 2. Click the gear icon (or maximize the window) to review **IMS UE Settings**:
-   - **Core / AMF Address** and **P-CSCF Address**
-   - **IMSI**, **MSISDN**, **Ki / OPc**, **Realm**, and **Network Type** (`5G NR` or `4G LTE`)
-3. Turn off **Airplane Mode** and click **Register to 5G IMS**. The attach progress steps (NGAP/LTE attach → PDU/PDN session → SIP REGISTER → reg-event subscription) are shown in real time.
+   - **Core / AMF Address** and **P-CSCF Address** (for **VoWiFi**, set **ePDG Address**; P-CSCF is also learned via SWu Configuration Payload)
+   - **IMSI**, **MSISDN**, **Ki / OPc**, **Realm**, and **Network Type** (`5G NR`, `4G LTE`, or `VoWiFi`)
+3. Turn off **Airplane Mode** and click **Register to 5G IMS**. The attach progress steps (NGAP/LTE attach or SWu IKEv2/EAP-AKA → PDU/PDN session → SIP REGISTER → reg-event subscription) are shown in real time.
 4. Dial the peer's MSISDN (or use the **Call Peer** shortcut) and answer on the remote UE to establish a bidirectional voice call.
 5. Maximize the window to monitor live RTP address pairs, RTT, jitter, packet loss, and the SIP signaling log.
+
+### Local VoWiFi Testbed (Open5GS + Osmocom ePDG)
+
+`deploy/vowifi/` contains a Docker Compose testbed adapted from `5gc-deployments/open5gs/vowifi-2.8.1` for local SWu testing on the same host:
+
+- Host port exposure is trimmed: GTP-U `2152` and ePDG ports are **not** published on the host. The ePDG keeps the fixed container IP `172.22.0.41` on `172.22.0.0/24`, so UEs reach it directly over SWu.
+- WebUI is exposed on `http://127.0.0.1:9999` (`admin` / `1423`) and PyHSS API on `http://127.0.0.1:8080`.
+
+```bash
+# 1. Start the core network + IMS + ePDG
+cd deploy/vowifi
+docker compose up -d
+
+# 2. Provision 5 test subscribers (IMSIs 460090000000001..5, MSISDN 13300000001..5)
+coresimrunner --mode provision --core-network open5gs --count 5 \
+  --plmn 46009 --initial-imsi-index 1 \
+  --ki 12341234123412341234123412340000 \
+  --opc 71a121bb69baf3c0cc53fb5038a0131f \
+  --dnn internet --enable-ims \
+  --core-address 127.0.0.1 --webui-port 9999 \
+  --username admin --password 1423
+```
+
+In Dialer, select **VoWiFi** as the Network Type, set **ePDG Address** to `172.22.0.41`, **Realm** to `ims.mnc009.mcc460.3gppnetwork.org`, and use the provisioned IMSI / Ki / OPc / MSISDN.
+
+> **Notes**
+> - VoWiFi establishes a single **`ims` APN** PDN connection (`172.29.0.0/16`) over SWu, matching the QCI=1 PCC rule that `coresimrunner` provisions under the `ims` APN. If the UE is forced onto the `internet` APN (QCI=9 only), PCRF rejects the Rx `AUDIO` QoS request and P-CSCF replies `488 Sorry no QoS available`.
+> - If `osmoepdg` is restarted, wait ~10 seconds for the SMF's S6b Diameter connection to re-establish before attaching.
+> - On a non-NAT local bridge, the UE uses raw ESP (IP proto 50) while keeping IKE on UDP 4500 with a Non-ESP Marker; behind NAT it switches to UDP 4500 ESP encapsulation.
 
 ## Configuration Profiles
 
@@ -183,9 +213,10 @@ Dialer/
 │   ├── api/                    # REST routes and WebSocket event hub
 │   ├── coresimrunner/
 │   │   ├── integration/        # 5G gNB/UE (NGAP) and 4G eNB/UE (S1AP) simulation
-│   │   ├── phone_sim/          # IMS SIP UA, IPsec-ESP, GTP-U tunnel, GStreamer VoNR
+│   │   ├── phone_sim/          # IMS SIP UA, IPsec-ESP, GTP-U / SWu tunnels, GStreamer media
 │   │   └── sip_client/         # Classic SIP UA and WebRTC/RTP media client
 │   └── data/profiles/          # Core network environment profiles
+├── deploy/vowifi/              # Local Open5GS + Osmocom ePDG VoWiFi testbed
 └── scripts/                    # Headless smoke-test helpers
 ```
 

@@ -34,6 +34,7 @@ from coresimrunner.phone_sim.gtp_tunnel import (
     GtpTunnel, resolve_gnb_address, release_gnb_reservation,
 )
 from coresimrunner.phone_sim.sip_ue import SipPhone, build_ipv4_udp
+from coresimrunner.phone_sim.swu_tunnel import SwuTunnel
 
 ATTACH_TIMEOUT = 60.0       # seconds to wait for registration + PDU sessions
 DEREGISTER_TIMEOUT = 15.0
@@ -74,6 +75,7 @@ class PhoneSessionManager:
         self._ue = None
         self._internet_tunnel: Optional[GtpTunnel] = None
         self._ims_tunnel: Optional[GtpTunnel] = None
+        self._swu_tunnel: Optional[SwuTunnel] = None
         self._sip: Optional[SipPhone] = None
         self._attach_thread: Optional[threading.Thread] = None
         self._traffic_thread: Optional[threading.Thread] = None
@@ -115,6 +117,9 @@ class PhoneSessionManager:
             # docker_open5gs single-host layout defaults to the core IP;
             # vendor cores may expose the P-CSCF on a separate address
             "pcscf_address": cfg.get("PCSCF_ADDRESS", core),
+            # VoWiFi (SWu): ePDG IKEv2 endpoint; defaults to the core host
+            # (docker_open5gs runs strongSwan ePDG alongside the EPC).
+            "epdg_address": cfg.get("EPDG_ADDRESS", core),
             "upf_address": core,
             "gnb_address": cfg.get("GNB_ADDRESS", "192.168.100.10"),
             "realm": realm,
@@ -136,7 +141,8 @@ class PhoneSessionManager:
                 "error": self.error,
                 "sim": {k: self.sim.get(k, "") for k in
                         ("imsi", "msisdn", "mcc", "mnc", "core_address",
-                         "pcscf_address", "upf_address", "realm", "rat")},
+                         "pcscf_address", "epdg_address", "upf_address",
+                         "realm", "rat")},
                 "session": self.session,
                 "sip_state": self.sip_state,
                 "sip_error": self.sip_error,
@@ -218,13 +224,16 @@ class PhoneSessionManager:
         d = self.defaults()
         if sim:
             for k in ("imsi", "ki", "opc", "msisdn", "mcc", "mnc",
-                      "core_address", "pcscf_address", "upf_address",
-                      "gnb_address", "sip_password", "rat", "realm"):
+                      "core_address", "pcscf_address", "epdg_address",
+                      "upf_address", "gnb_address", "sip_password", "rat",
+                      "realm"):
                 v = sim.get(k)
                 if v not in (None, ""):
                     d[k] = str(v).strip()
             if sim.get("auto_answer") is not None:
                 d["auto_answer"] = bool(sim["auto_answer"])
+        if not d.get("epdg_address"):
+            d["epdg_address"] = d["core_address"]
         # MCC / MNC default to the IMSI prefix unless explicitly overridden
         imsi = d.get("imsi", "")
         if len(imsi) >= 5 and imsi[:5].isdigit():
@@ -248,8 +257,11 @@ class PhoneSessionManager:
 
     def _attach_worker(self):
         sim = self.sim
-        if sim.get("rat", "5g") == "4g":
+        rat = sim.get("rat", "5g")
+        if rat == "4g":
             self._attach_4g(sim)
+        elif rat == "vowifi":
+            self._attach_vowifi(sim)
         else:
             self._attach_5g(sim)
 
@@ -552,6 +564,85 @@ class PhoneSessionManager:
             self._cleanup_runtime()
             self._emit_state()
 
+    def _attach_vowifi(self, sim: Dict):
+        """VoWiFi attach over untrusted Wi-Fi (3GPP TS 24.302 / TS 33.402):
+        pure user-space SWu tunnel (IKEv2 + EAP-AKA + IPsec ESP) to the ePDG,
+        APN=ims PDN connection carrying IMS signaling + media to P-CSCF.
+        Uses the exact same SIM credentials and SipPhone as 4G VoLTE / 5G VoNR.
+        """
+        try:
+            epdg_ip = sim.get("epdg_address") or sim["core_address"]
+            sim["epdg_address"] = epdg_ip
+            apn = "ims"
+            self._step("swu", "running", f"IKEv2 + EAP-AKA → ePDG {epdg_ip}")
+            swu = SwuTunnel(
+                epdg_addr=epdg_ip,
+                imsi=sim["imsi"],
+                ki=bytes.fromhex(sim["ki"]),
+                opc=bytes.fromhex(sim["opc"]),
+                mcc=sim["mcc"],
+                mnc=sim["mnc"],
+                apn=apn,
+                name=f"vowifi-{self.slot}",
+            )
+            swu.connect()
+            if self._abort_attach.is_set():
+                swu.close()
+                return
+            self._swu_tunnel = swu
+            ue_ip = swu.ue_ip
+            pcscf = swu.pcscf_addr or sim["pcscf_address"]
+            sim["pcscf_address"] = pcscf
+            self._step("swu", "done",
+                       f"UE={ue_ip} NAT-T={'on' if swu.nat_t else 'off'}")
+
+            # On SWu the ePDG establishes the S2b PDN connection during
+            # IKE_AUTH: a single APN=ims session carries IMS signaling + media.
+            self._step("pdu_internet", "done", f"APN={apn} IP={ue_ip} via SWu")
+            self._step("pdu_ims", "done", f"P-CSCF={pcscf} via SWu")
+
+            with self._lock:
+                self.session = {
+                    "internet": {"ip": ue_ip, "apn": apn, "epdg": epdg_ip},
+                    "ims": {"ip": ue_ip, "pcscf": pcscf, "apn": apn},
+                }
+                self.phase = "attached"
+            # Single user-space ESP tunnel carries both internet and IMS;
+            # SipPhone and ping() demultiplex by inner IP protocol/port.
+            self._internet_tunnel = swu
+            self._ims_tunnel = swu  # type: ignore[assignment]
+            self._start_traffic_loop()
+            self._emit_state()
+
+            self._step("sip", "running", "REGISTER via P-CSCF")
+            impi = f"{sim['imsi']}@{sim['realm']}"
+            impu = f"sip:{sim['imsi']}@{sim['realm']}"
+            self._sip = SipPhone(
+                tunnel=self._ims_tunnel,
+                ue_ip=ue_ip,
+                pcscf_addr=pcscf,
+                realm=sim["realm"],
+                impi=impi,
+                impu=impu,
+                msisdn=sim["msisdn"],
+                ki=bytes.fromhex(sim["ki"]),
+                opc=bytes.fromhex(sim["opc"]),
+                on_event=self._on_sip_event,
+                password=sim.get("sip_password", "") or "",
+                auto_answer=bool(sim.get("auto_answer", False)),
+                rat="vowifi",
+            )
+            self._sip.register()
+            logger.info("[phone] VoWiFi attach complete (ue={} pcscf={})", ue_ip, pcscf)
+        except Exception as e:
+            logger.exception(f"[phone] VoWiFi attach failed: {e}")
+            with self._lock:
+                self.phase = "error"
+                self.error = str(e)
+            self._step("error", "failed", str(e))
+            self._cleanup_runtime()
+            self._emit_state()
+
     def _wait(self, cond, timeout: float) -> bool:
         start = time.time()
         while time.time() - start < timeout:
@@ -625,7 +716,7 @@ class PhoneSessionManager:
         """Airplane ON: deregister + close everything. Caller holds lock."""
         if self.phase in ("attaching",):
             self._abort_attach.set()
-        self.phase = "detaching" if (self._gnb or self._sip) else "idle"
+        self.phase = "detaching" if (self._gnb or self._swu_tunnel or self._sip) else "idle"
         self._emit_state()
 
         # Hangup + SIP deregister (best effort)
@@ -683,14 +774,17 @@ class PhoneSessionManager:
                 pass
         self._sip = None
         self._stop_traffic.set()
-        for t in (self._internet_tunnel, self._ims_tunnel):
+        closed_ids = set()
+        for t in (self._internet_tunnel, self._ims_tunnel, self._swu_tunnel):
             try:
-                if t:
+                if t and id(t) not in closed_ids:
+                    closed_ids.add(id(t))
                     t.close()
             except Exception:
                 pass
         self._internet_tunnel = None
         self._ims_tunnel = None
+        self._swu_tunnel = None
         try:
             if self._gnb:
                 self._gnb.close()

@@ -26,6 +26,8 @@ packaging/dist/
 # ── Logs & temporary artifacts ──────────────────
 *.log
 .smoke_*
+deploy/vowifi/log/
+deploy/vowifi/pyhss/logs/
 *.deb
 *.AppImage
 *.rpm

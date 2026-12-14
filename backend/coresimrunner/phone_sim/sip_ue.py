@@ -873,6 +873,9 @@ class SipPhone:
         if rat == "4g":
             self._pan_info = (f"3GPP-E-UTRAN-FDD;utran-cell-id-3gpp="
                               f"{plmn}{tac_int:04x}{int(nci):07x}")
+        elif rat == "vowifi":
+            # TS 24.229: untrusted WLAN / VoWiFi access over SWu
+            self._pan_info = "IEEE-802.11"
         else:
             self._pan_info = (f"3GPP-NR;utran-cell-id-3gpp="
                               f"{plmn}{tac_int:06x}{int(nci):09x}")
@@ -1437,6 +1440,20 @@ class SipPhone:
 
     # ── message builders ──
 
+    def _security_verify_header(self) -> str:
+        """RFC 3329 / TS 33.203: mirror the P-CSCF's Security-Server in
+        post-agreement requests (REGISTER #2, SUBSCRIBE, INVITE, ...).
+        Without it ims_ipsec_pcscf treats the freshly created SA as unused
+        and tears it down on the next REGISTER."""
+        if not self._sec_server:
+            return ""
+        ss = self._sec_server
+        return (f"Security-Verify: ipsec-3gpp;q=0.1;prot=esp;mod=trans;"
+                f"spi-c={ss.get('spi-c')};spi-s={ss.get('spi-s')};"
+                f"port-c={ss.get('port-c')};port-s={ss.get('port-s')};"
+                f"alg={ss.get('alg', 'hmac-sha-1-96')};"
+                f"ealg={ss.get('ealg', 'null')}\r\n")
+
     def _common_headers(self, call_id: str, cseq: int, method: str,
                         contact: bool = True, contact_uri: str = "",
                         branch: str = "", to_uri: str = "", to_tag: str = "",
@@ -1472,7 +1489,8 @@ class SipPhone:
             f"P-Access-Network-Info: {self._pan_info}\r\n"
             f"P-Preferred-Identity: <{ppi or self.impu}>\r\n"
             f"Security-Client: {self._sec_client}\r\n"
-            f"User-Agent: RANternPhone/1.0\r\n"
+            + self._security_verify_header()
+            + "User-Agent: RANternPhone/1.0\r\n"
         )
         return h
 
@@ -1667,7 +1685,8 @@ class SipPhone:
             f"P-Access-Network-Info: {self._pan_info}\r\n"
             f"P-Preferred-Identity: <{sub_impu}>\r\n"
             f"Security-Client: {self._sec_client}\r\n"
-            f"User-Agent: RANternPhone/1.0\r\n"
+            + self._security_verify_header()
+            + "User-Agent: RANternPhone/1.0\r\n"
             f"Content-Length: 0\r\n\r\n"
         )
         logger.info("[phone][sip] sending SUBSCRIBE (Event: reg, CSeq {}) to {}",
@@ -1838,15 +1857,7 @@ class SipPhone:
             f"P-Access-Network-Info: {self._pan_info}\r\n"
             f"P-Preferred-Identity: <{self._call_impu}>\r\n"
         )
-        if self._sec_server:
-            # Echo the agreed mechanism back (Security-Verify) like a
-            # compliant UE once the SA is established
-            ss = self._sec_server
-            h += (f"Security-Verify: ipsec-3gpp;q=0.1;prot=esp;mod=trans;"
-                  f"spi-c={ss.get('spi-c')};spi-s={ss.get('spi-s')};"
-                  f"port-c={ss.get('port-c')};port-s={ss.get('port-s')};"
-                  f"alg={ss.get('alg', 'hmac-sha-1-96')};"
-                  f"ealg={ss.get('ealg', 'null')}\r\n")
+        h += self._security_verify_header()
         if sec_agree:
             h += ("Proxy-Require: sec-agree\r\n"
                   "Require: sec-agree\r\n")

@@ -13,10 +13,11 @@ export interface PhoneSimConfig {
   mnc?: string;
   core_address?: string;
   pcscf_address?: string;
+  epdg_address?: string;
   upf_address?: string;
   gnb_address?: string;
   sip_password?: string;
-  rat?: string; // "5g" (NGAP→AMF) | "4g" (S1AP→MME, VoLTE)
+  rat?: string; // "5g" (NGAP→AMF, VoNR) | "4g" (S1AP→MME, VoLTE) | "vowifi" (SWu→ePDG, VoWiFi)
   auto_answer?: boolean;
 }
 

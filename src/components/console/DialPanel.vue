@@ -17,6 +17,7 @@ withDefaults(
     service?: boolean;
     badge?: string | null;
     hd?: boolean;
+    wifi?: boolean;
     txActive?: boolean;
     rxActive?: boolean;
     identity: string;
@@ -31,6 +32,7 @@ withDefaults(
     service: false,
     badge: null,
     hd: false,
+    wifi: false,
     txActive: false,
     rxActive: false,
   },
@@ -71,11 +73,18 @@ function onIdentityChange(e: Event) {
               <path d="M5 10 L9 4 L1 4 Z" :fill="rxActive ? '#4ade80' : '#475569'" />
             </svg>
           </span>
-          <span v-if="hd" class="hd-badge">HD</span>
-          <span class="signal-bars">
-            <span v-for="(h, i) in [4, 6, 8, 10]" :key="i" class="signal-bar" :style="{ height: h + 'px' }" />
-          </span>
-          <span v-if="badge" class="rat-badge">{{ badge }}</span>
+          <template v-if="wifi">
+            <span v-if="hd" class="hd-badge">VoWiFi</span>
+            <Icon name="wifi" :size="13" style="color: #e2e8f0" />
+            <span v-if="badge && !hd" class="rat-badge">{{ badge }}</span>
+          </template>
+          <template v-else>
+            <span v-if="hd" class="hd-badge">HD</span>
+            <span class="signal-bars">
+              <span v-for="(h, i) in [4, 6, 8, 10]" :key="i" class="signal-bar" :style="{ height: h + 'px' }" />
+            </span>
+            <span v-if="badge" class="rat-badge">{{ badge }}</span>
+          </template>
         </template>
         <span v-else class="no-service">No Service</span>
       </span>

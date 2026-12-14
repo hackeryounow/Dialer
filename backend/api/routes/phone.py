@@ -43,6 +43,7 @@ class SimConfig(BaseModel):
     mnc: Optional[str] = None
     core_address: Optional[str] = None
     pcscf_address: Optional[str] = None
+    epdg_address: Optional[str] = None
     upf_address: Optional[str] = None
     gnb_address: Optional[str] = None
     sip_password: Optional[str] = None
